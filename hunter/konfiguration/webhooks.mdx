@@ -1,47 +1,249 @@
 ---
-title: "Webhooks"
-description: "Legen Sie fest, an welche URL Benachrichtigungen über bestimmte Ereignisse in Hunter gesendet werden sollen."
+title: "Webhook-Events und Payloads"
+description: "Finden Sie für jedes Ereignis die Lead-ID, die Kontaktdaten und die Informationen zur ausgelösten Aktion."
 ---
 
-## Webhook-Konfiguration
+osiro sendet für jedes abonnierte Event einen JSON-Body. Lesen Sie zuerst `type`. Bei `lead.created` finden Sie den Lead direkt unter `data.object`. Bei allen Hunter-Events steht er unter `data.object.lead`.
 
-Mit Webhooks können Sie Hunter mit externen Systemen verbinden. Sobald ein bestimmtes Ereignis eintritt, sendet Hunter automatisch eine HTTP-Anfrage an die von Ihnen hinterlegte URL – in Echtzeit und ohne manuellen Aufwand.
+[Webhook einrichten, Signatur prüfen und Zustellungen wiederholen](/portal/settings/webhooks)
 
-Das ermöglicht z. B. die Anbindung an CRM-Systeme, Automatisierungstools oder eigene Backend-Dienste.
+## Welche Events gibt es?
 
----
+| Event | Auslöser | Relevante Felder in `data.object` |
+| --- | --- | --- |
+| `lead.created` | Ein neuer Lead ist eingegangen. | `id`, `contact_fields`, `funnel_id` |
+| `lead.called` | Ein Mitglied hat den Lead in Hunter angerufen. | `member_id`, `calls_today`, `calls_overall` |
+| `lead.not_reached` | Der Lead war beim Anruf nicht erreichbar. | `lead_id`, `calls_today` |
+| `lead.callback_set` | Ein Rückruf wurde vereinbart. | `rescheduled_at` |
+| `lead.presetting` | Der Lead wurde für das Presetting markiert. | `lead_id`, `member_id` |
+| `lead.converted` | Der Lead wurde konvertiert. | `lead_id`, `state` |
+| `lead.duration_ended` | Der Anrufzeitraum des Leads ist abgelaufen. | `lead_day`, `calls_overall` |
+| `lead.state_changed` | Der Zustand oder der ausgewählte Lead-Status hat sich geändert. | `state`, `status` |
+| `note.added` | Eine Notiz wurde hinzugefügt. | `notes`, `member_id` |
 
-## Webhook-URL einrichten
-
-Tragen Sie unter **Einstellungen → Entwickler → Webhook Konfiguration** Ihre Ziel-URL ein. An diese Adresse sendet Hunter bei jedem aktivierten Ereignis eine Benachrichtigung.
-
----
-
-## Ereignisse auswählen
-
-Wählen Sie, bei welchen Ereignissen Hunter eine Benachrichtigung auslösen soll. Jedes Ereignis kann unabhängig aktiviert oder deaktiviert werden.
-
-| Ereignis | Beschreibung |
-|---|---|
-| `lead.call` | Ein Anruf bei einem Lead wurde durchgeführt. |
-| `lead.not_reached` | Ein Lead wurde als nicht erreichbar markiert. |
-| `lead.rescheduled` | Ein Lead wurde neu terminiert. |
-| `lead.exported` | Ein Lead hat den Status [Exportiert](/hunter/konfiguration/status) erhalten – unabhängig vom CSV-Download über [Lead-Export](/hunter/lead-management/lead-export). |
-| `lead.state_changed` | Der Status eines Leads hat sich geändert. |
-| `note.added` | Eine Notiz wurde zu einem Lead hinzugefügt. |
+<Note>
+  Wenn Sie von der bisherigen Hunter-Konfiguration wechseln, wählen Sie für Anrufe `lead.called` und für Rückrufe `lead.callback_set`. Die bisherigen Namen `lead.call`, `lead.rescheduled` und `lead.exported` gehören nicht zur neuen Eventliste. Für Exporte gibt es kein eigenes Event.
+</Note>
 
 ---
 
-## FAQ
+## Gemeinsame Felder
 
-<AccordionGroup>
-  <Accordion title="In welchem Format werden die Daten gesendet?">
-    Hunter sendet die Webhook-Benachrichtigungen als HTTP POST-Anfrage mit einem JSON-Body. Der Inhalt enthält die relevanten Daten zum ausgelösten Ereignis.
-  </Accordion>
-  <Accordion title="Kann ich mehrere Ereignisse gleichzeitig aktivieren?">
-    Ja. Alle Ereignisse sind unabhängig voneinander – Sie können beliebig viele gleichzeitig aktivieren.
-  </Accordion>
-  <Accordion title="Werden alle Ereignisse gleichzeitig an dieselbe URL gesendet?">
-    Ja. Es gibt aktuell eine Webhook-URL pro Konfiguration – alle aktivierten Ereignisse werden an diese eine Adresse gesendet. Der Ereignistyp ist im JSON-Body erkennbar, sodass Ihr System die Anfragen entsprechend unterscheiden kann.
-  </Accordion>
-</AccordionGroup>
+| Feld | Inhalt |
+| --- | --- |
+| `id` | ID der Zustellung. Bei regulären Events entspricht sie dem Header `webhook-id`. Jedes abonnierte Ziel erhält eine eigene Zustellung. |
+| `api_version` | Version des Payload-Formats, hier `1.0.0`. |
+| `created` | Erstellungszeit der Zustellung in UTC. Bei Wiederholungen bleibt sie gleich. |
+| `type` | Einer der neun Eventnamen aus der Tabelle. |
+| `data.object` | Lead oder Hunter-Aktion zum Ereigniszeitpunkt. |
+| `data.previous_attributes.state` | Vorheriger Zustand oder `null`, nur bei `lead.state_changed`. |
+| `test` | Bei Testereignissen `true`. Bei regulären Zustellungen fehlt das Feld. |
+
+---
+
+## Neuer Lead
+
+Für den CRM-Import verwenden Sie `data.object.id` als Lead-ID. Die folgenden Beispiele zeigen fiktive Daten. Die Kontakt- und Formularfelder hängen von Ihrem Lead-Schema ab.
+
+```json
+{
+  "id": "00000000-0000-4000-8000-000000000011",
+  "api_version": "1.0.0",
+  "created": "2026-01-01T09:01:00.000Z",
+  "type": "lead.created",
+  "data": {
+    "object": {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "organization": "00000000-0000-4000-8000-000000000002",
+      "domain": "solar",
+      "branch": "solar",
+      "state": "new",
+      "contact_fields": {
+        "first_name": "Max",
+        "last_name": "Mustermann",
+        "email": "max@example.com"
+      },
+      "fields": null,
+      "schema_fields": {
+        "roof_type": "gable"
+      },
+      "schema_fields_resolved": {
+        "Dachform": "Satteldach"
+      },
+      "custom_fields": {},
+      "url_parameters": {
+        "utm_source": "newsletter"
+      },
+      "notes": null,
+      "tags": [
+        {
+          "id": "00000000-0000-4000-8000-000000000003"
+        }
+      ],
+      "external_ids": {
+        "hubspot": null
+      },
+      "created_at": "2026-01-01T09:00:00.000Z",
+      "visible_at": "2026-01-01T09:00:00.000Z",
+      "funnel_id": null
+    }
+  }
+}
+```
+
+### Felder des Leads
+
+| Feld | Bedeutung |
+| --- | --- |
+| `id`, `organization` | Lead-ID und Organisations-ID. Die Organisation kann `null` sein. |
+| `domain`, `branch`, `state` | Domäne, Branche und aktueller Zustand des Leads. |
+| `contact_fields` | Kontaktdaten. Bei älteren Leads übernimmt osiro die Werte aus `fields.contact`, sofern vorhanden. |
+| `fields` | Ursprüngliche Felder älterer Leads, bei neueren Leads `null`. |
+| `schema_fields` | Feldschlüssel und Rohwerte mit stabilen Options-IDs. Verwenden Sie diese für automatische Zuordnungen. |
+| `schema_fields_resolved` | Dieselben Werte mit lesbaren Feld- und Optionsnamen für die Anzeige. |
+| `custom_fields`, `url_parameters` | Individuelle Felder und erfasste URL-Parameter, etwa UTM-Werte. |
+| `notes`, `tags`, `external_ids.hubspot` | Aktuelle Notizen, Liste von Tag-Objekten mit ID und HubSpot-ID, sofern vorhanden. |
+| `created_at`, `visible_at` | Zeitpunkt der Lead-Erstellung und Zeitpunkt der Sichtbarkeit, falls gesetzt. |
+| `funnel_id` | Nur bei `lead.created`. Ohne Funnel ist der Wert `null`. |
+
+---
+
+## Hunter-Aktionen
+
+Alle acht Hunter-Events haben dieselbe Grundstruktur. Die Lead-ID steht in `data.object.lead_id`. Das Feld `data.object.id` bezeichnet den Eintrag zur Aktion und kann `null` sein. Verwenden Sie zum Erkennen doppelter Zustellungen den Header `webhook-id`.
+
+### Beispiel für einen Rückruf
+
+```json
+{
+  "id": "00000000-0000-4000-8000-000000000012",
+  "api_version": "1.0.0",
+  "created": "2026-01-01T09:02:00.000Z",
+  "type": "lead.callback_set",
+  "data": {
+    "object": {
+      "id": "42",
+      "lead_id": "00000000-0000-4000-8000-000000000001",
+      "member_id": "00000000-0000-4000-8000-000000000005",
+      "notes": "Bitte morgen anrufen.",
+      "rescheduled_at": "2026-01-02T09:00:00.000Z",
+      "state": "contacted",
+      "lead_day": 1,
+      "calls_today": 1,
+      "calls_overall": 1,
+      "lead": {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "organization": "00000000-0000-4000-8000-000000000002",
+        "domain": "solar",
+        "branch": "solar",
+        "state": "contacted",
+        "contact_fields": {
+          "first_name": "Max",
+          "last_name": "Mustermann",
+          "email": "max@example.com"
+        },
+        "fields": null,
+        "schema_fields": {
+          "roof_type": "gable"
+        },
+        "schema_fields_resolved": {
+          "Dachform": "Satteldach"
+        },
+        "custom_fields": {},
+        "url_parameters": {
+          "utm_source": "newsletter"
+        },
+        "notes": "Bitte morgen anrufen.",
+        "tags": [
+          {
+            "id": "00000000-0000-4000-8000-000000000003"
+          }
+        ],
+        "external_ids": {
+          "hubspot": null
+        },
+        "created_at": "2026-01-01T09:00:00.000Z",
+        "visible_at": "2026-01-02T09:00:00.000Z"
+      }
+    }
+  }
+}
+```
+
+| Feld in `data.object` | Bedeutung |
+| --- | --- |
+| `member_id` | ID des handelnden Mitglieds oder `null` bei einer Aktion ohne Mitglied. |
+| `notes` | Aktueller Notizstand des Leads oder `null`. Auch bei `note.added` kann er ältere Notizen enthalten. |
+| `rescheduled_at` | Vereinbarter Rückruf, sonst der Sichtbarkeitszeitpunkt des Leads oder `null`. Legen Sie nur bei `lead.callback_set` eine Rückruferinnerung an. |
+| `state`, `lead_day` | Zustand nach der Aktion und Alter des Leads in Tagen. |
+| `calls_today`, `calls_overall` | Anzahl der Anrufe heute und insgesamt. |
+| `lead` | Lead nach der Aktion mit den oben beschriebenen Feldern ohne `funnel_id`. |
+
+### Beispiel für eine Statusänderung
+
+Bei `lead.state_changed` unterscheidet osiro zwischen dem technischen Zustand `state` und dem gewählten [Lead-Status](/hunter/konfiguration/status). Mehrere Status können denselben Zustand haben. Nutzen Sie daher `data.object.status.key` für Geschäftsregeln und `label` für die Anzeige. Das Label kann fehlen oder `null` sein. Bei einer reinen Zustandsänderung ist `status` gleich `null`.
+
+```json
+{
+  "id": "00000000-0000-4000-8000-000000000013",
+  "api_version": "1.0.0",
+  "created": "2026-01-01T09:03:00.000Z",
+  "type": "lead.state_changed",
+  "data": {
+    "object": {
+      "id": "43",
+      "lead_id": "00000000-0000-4000-8000-000000000001",
+      "member_id": "00000000-0000-4000-8000-000000000005",
+      "notes": null,
+      "rescheduled_at": null,
+      "state": "INVISIBLE",
+      "lead_day": 1,
+      "calls_today": 1,
+      "calls_overall": 1,
+      "lead": {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "organization": "00000000-0000-4000-8000-000000000002",
+        "domain": "solar",
+        "branch": "solar",
+        "state": "INVISIBLE",
+        "contact_fields": {
+          "first_name": "Max",
+          "last_name": "Mustermann",
+          "email": "max@example.com"
+        },
+        "fields": null,
+        "schema_fields": {
+          "roof_type": "gable"
+        },
+        "schema_fields_resolved": {
+          "Dachform": "Satteldach"
+        },
+        "custom_fields": {},
+        "url_parameters": {
+          "utm_source": "newsletter"
+        },
+        "notes": null,
+        "tags": [
+          {
+            "id": "00000000-0000-4000-8000-000000000003"
+          }
+        ],
+        "external_ids": {
+          "hubspot": null
+        },
+        "created_at": "2026-01-01T09:00:00.000Z",
+        "visible_at": null
+      },
+      "status": {
+        "key": "no_interest",
+        "label": "Kein Interesse"
+      }
+    },
+    "previous_attributes": {
+      "state": "contacted"
+    }
+  }
+}
+```
+
+Der frühere Zustand steht in `data.previous_attributes.state`. Einen früheren Status-Schlüssel enthält das Event nicht.
