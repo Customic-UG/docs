@@ -47,7 +47,8 @@
               "portal/settings/language",
               "portal/account/passwort",
               "portal/account/passkeys",
-              "portal/settings/mcp"
+              "portal/settings/mcp",
+              "portal/settings/webhooks"
             ]
           },
           {
