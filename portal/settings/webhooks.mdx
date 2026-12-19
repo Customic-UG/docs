@@ -1,0 +1,124 @@
+---
+title: "Webhooks"
+description: "Übertragen Sie Leads und Hunter-Aktionen an Ihr System und prüfen Sie, ob jede Zustellung angekommen ist."
+---
+
+Wenn Sie neue Leads automatisch in Ihr CRM übernehmen möchten, abonnieren Sie `lead.created`. Für eine Erinnerung an vereinbarte Rückrufe wählen Sie zusätzlich `lead.callback_set`. osiro sendet für jedes abonnierte Ereignis einen signierten HTTP-POST mit JSON an Ihre URL.
+
+## Webhook einrichten und testen
+
+1. Öffnen Sie **Einstellungen → Organisation → Webhooks** und legen Sie einen Webhook an.
+2. Geben Sie einen Namen und eine öffentlich erreichbare HTTPS-URL ein. Verwenden Sie direkt die Zieladresse. osiro folgt keinen Weiterleitungen und blockiert private Netzwerkadressen.
+3. Wählen Sie die [Events und Payloads](/hunter/konfiguration/webhooks) für Ihr Ziel aus. Ein neuer Webhook ist nach dem Speichern aktiv.
+4. Öffnen Sie den Webhook, blenden Sie das **Signing Secret** ein und speichern Sie es auf Ihrem Server, z. B. als `OSIRO_WEBHOOK_SECRET`. Verwenden Sie für jeden Webhook sein eigenes Secret.
+5. Senden Sie ein Testereignis für einen ausgewählten Typ. Prüfen Sie die Antwort in osiro. Bei erfolgreicher Annahme sollte Ihr Server beispielsweise `204 No Content` zurückgeben.
+
+<Note>
+  Tests enthalten Beispieldaten und `test: true`. Der Header `webhook-id` beginnt mit `test_`. Prüfen Sie auch bei Tests die Signatur und überspringen Sie anschließend produktive Aktionen. Tests funktionieren auch bei deaktivierten Webhooks. Pro Webhook sind fünf Tests pro Minute möglich. Sie erscheinen nicht im Zustellprotokoll und werden nicht wiederholt.
+</Note>
+
+---
+
+## Signatur prüfen
+
+osiro verwendet [Standard Webhooks](https://github.com/standard-webhooks/standard-webhooks). Die Signatur schützt den Inhalt vor unbemerkten Änderungen. Halten Sie das Secret aus Browsercode, URLs und Protokollen heraus.
+
+| HTTP-Header | Bedeutung |
+| --- | --- |
+| `Content-Type` | `application/json` |
+| `webhook-id` | Eindeutige ID dieser Zustellung. Sie bleibt bei Wiederholungen gleich. |
+| `webhook-timestamp` | Versandzeit des aktuellen Versuchs in Unix-Sekunden. |
+| `webhook-signature` | Ein oder mehrere durch Leerzeichen getrennte Einträge im Format `v1,<Base64>`. |
+
+Verwenden Sie den **unveränderten Request-Body**. Schon andere Leerzeichen beim erneuten Serialisieren von JSON verändern die Signatur. Verwenden Sie die ID und den Zeitstempel aus den Headern, auch beim Test.
+
+1. Prüfen Sie die Versandzeit. Das Beispiel akzeptiert eine Abweichung von höchstens fünf Minuten in beide Richtungen. Synchronisieren Sie die Serveruhr.
+2. Entfernen Sie `whsec_` vom Secret und dekodieren Sie den Rest aus Base64. Das ergibt den 32 Byte langen Schlüssel.
+3. Berechnen Sie HMAC-SHA256 über `webhook-id.webhook-timestamp.rawBody`. Die beiden Punkte sind Teil der Nachricht.
+4. Vergleichen Sie das Ergebnis in konstanter Zeit mit den dekodierten v1-Signaturen. Eine passende Signatur genügt.
+
+### Beispiel für Node.js
+
+Die Funktion erwartet einen Buffer und ein `Headers`-Objekt der Fetch-API. Sie benötigt keine zusätzlichen Pakete.
+
+```js
+import { createHmac, timingSafeEqual } from "node:crypto";
+
+export function verifyOsiro(rawBody, headers, secret) {
+  const id = headers.get("webhook-id");
+  const ts = headers.get("webhook-timestamp");
+  const signatures = headers.get("webhook-signature");
+  if (!id || !ts || !signatures || !/^\d+$/.test(ts)) return false;
+  if (Math.abs(Math.floor(Date.now() / 1000) - Number(ts)) > 300) return false;
+  if (!secret?.startsWith("whsec_")) return false;
+  const key = Buffer.from(secret.slice(6), "base64");
+  if (key.length !== 32) return false;
+
+  const expected = createHmac("sha256", key)
+    .update(id + "." + ts + ".")
+    .update(rawBody)
+    .digest();
+
+  return signatures.split(" ").some(entry => {
+    if (!entry.startsWith("v1,")) return false;
+    const value = Buffer.from(entry.slice(3), "base64");
+    return value.length === expected.length && timingSafeEqual(value, expected);
+  });
+}
+```
+
+So verwenden Sie die Funktion in einem Server mit der Fetch-API. Ersetzen Sie `saveOnce` durch Ihre eigene Datenbankfunktion. Sie sollte ID und Payload zusammen speichern und bei bereits vorhandener ID erfolgreich zurückkehren.
+
+```js
+export async function POST(request) {
+  const raw = Buffer.from(await request.arrayBuffer());
+  if (!verifyOsiro(raw, request.headers, process.env.OSIRO_WEBHOOK_SECRET)) {
+    return new Response(null, { status: 401 });
+  }
+  const event = JSON.parse(raw.toString("utf8"));
+  if (event.test !== true) {
+    await saveOnce(request.headers.get("webhook-id"), event);
+  }
+  return new Response(null, { status: 204 });
+}
+```
+
+Bestätigen Sie den Empfang erst nach dauerhafter Speicherung. Verarbeiten Sie langsame Aufgaben anschließend im Hintergrund. Falls Ihre Antwort unterwegs verloren geht, verhindert ein eindeutiger Datenbankschlüssel auf `webhook-id` eine doppelte Verarbeitung. Die Lead-ID eignet sich dafür nicht, da zu einem Lead mehrere Ereignisse eintreffen können.
+
+### Signing Secret wechseln
+
+Wenn Sie das Secret erneuern, signiert osiro bis zu **24 Stunden** mit dem alten und dem neuen Schlüssel. Aktualisieren Sie alle Empfänger, prüfen Sie mit einem Testereignis das neue Secret und lassen Sie bei Bedarf den alten Schlüssel vorzeitig ablaufen. Prüfen Sie immer alle v1-Einträge im Header.
+
+---
+
+## Wiederholungen und Backoff
+
+Jede Antwort von **200 bis 299** bestätigt die Zustellung. osiro wartet pro Versuch **10 Sekunden**. Bei einem Timeout, einem Verbindungsfehler oder einer anderen HTTP-Antwort plant osiro normalerweise einen neuen Versuch. Das gilt auch für `3xx` und `4xx`. Die Wartezeit nach einem Fehler heißt Backoff.
+
+| Versuch | Wartezeit nach dem vorigen Fehler | Frühestens seit dem ersten Versuch |
+| --- | --- | --- |
+| 1 | Keine | Sofort |
+| 2 | 1 Minute | 1 Minute |
+| 3 | 5 Minuten | 6 Minuten |
+| 4 | 30 Minuten | 36 Minuten |
+| 5 | 2 Stunden | 2 Std. 36 Min. |
+| 6 | 5 Stunden | 7 Std. 36 Min. |
+| 7 | 10 Stunden | 17 Std. 36 Min. |
+| 8 | 10 Stunden | 27 Std. 36 Min. |
+
+Die sieben Pausen ergeben zusammen 27 Stunden und 36 Minuten. Laufzeiten und Warteschlangen kommen hinzu. Bei jedem Versuch signiert osiro die ursprüngliche Zustellung mit der aktuellen Versandzeit und sendet sie an die aktuell konfigurierte URL.
+
+- **Überlastung:** Bei `429` und `503` berücksichtigt osiro `Retry-After` in Sekunden oder als HTTP-Datum. Eine längere Vorgabe verlängert die nächste Pause auf höchstens 24 Stunden. Beispielsweise verschiebt `Retry-After: 900` den zweiten Versuch auf 15 Minuten. Eine kürzere Vorgabe verkürzt den Plan nicht.
+- **Endpunkt entfernt:** `410 Gone` deaktiviert den Webhook sofort. Verwenden Sie bei einer vorübergehenden Störung stattdessen `503`.
+- **Anhaltende Fehler:** Scheitert nach mindestens fünf Tagen ohne erfolgreiche Zustellung ein weiterer Versuch, deaktiviert osiro den Webhook. Eine erfolgreiche reguläre Zustellung setzt die Fehlerdauer zurück. Die Dauer gilt für den gesamten Webhook.
+- **Blockierte URL:** Scheitert die URL-Prüfung, etwa bei der DNS-Auflösung oder einer privaten IP-Adresse, endet die Zustellung ohne automatischen Folgeversuch.
+
+---
+
+## Fehlgeschlagene Zustellungen erneut senden
+
+Öffnen Sie im Webhook das Zustellprotokoll und wählen Sie eine Zeile aus. Dort sehen Sie den Payload und je Versuch den Zeitpunkt, die Dauer, den HTTP-Status oder die Fehlerursache.
+
+1. Beheben Sie die Ursache. Bei `401` prüfen Sie zuerst den unveränderten Body, das Secret und die Serveruhr. Bei `3xx` hinterlegen Sie die Ziel-URL direkt.
+2. Testen Sie den Endpunkt und aktivieren Sie einen deaktivierten Webhook wieder.
+3. Wählen Sie bei einer **fehlgeschlagenen** Zustellung die manuelle Wiederholung. osiro sendet dieselbe Zustellung einmal mit der ursprünglichen ID. Scheitert dieser Versuch, startet kein neuer automatischer Zeitplan.
